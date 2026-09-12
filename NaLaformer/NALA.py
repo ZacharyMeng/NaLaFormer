@@ -61,24 +61,25 @@ class LayerNorm2d(nn.Module):
 class NormAwareLinearAttn(nn.Module):
     """Norm-Aware Linear Attention (NaLa).
 
-    Given queries q and keys k, applies the Norm x Direction (ND)
-    decomposition:
-
-      1. split q into its L2 norm ||q|| and direction q / ||q||;
-      2. inject ||q|| into the feature map via a tanh-gated power,
-         restoring the query-norm -> attention-spikiness correlation;
-      3. use a ReLU-split + cosine-style direction similarity that is
-         non-negative yet preserves signed inner-product information.
-
-    Linear complexity O(N) in the number of tokens N.
+    Args:
+        dim: embedding dimension.
+        num_heads: number of attention heads.
+        nala_type:
+            "fast"   - Fast NaLaFormer with ReLU polarity decomposition.
+            "cosine" - Original NaLaFormer with cosine-direction mapping.
     """
 
-    def __init__(self, dim, num_heads):
+    def __init__(self, dim, num_heads, nala_type="fast"):
         super().__init__()
+        assert dim % num_heads == 0
+        assert nala_type in ["fast", "cosine"]
+
         self.dim = dim
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
         self.scale = self.head_dim ** (-0.5)
+        self.nala_type = nala_type
+
         self.qkvg = nn.Linear(dim, dim * 4)
         self.act = nn.SiLU()
         self.lepe = nn.Conv2d(dim, dim, 5, 1, 2, groups=dim)
@@ -87,54 +88,87 @@ class NormAwareLinearAttn(nn.Module):
 
     def forward(self, x: torch.Tensor, sin: torch.Tensor, cos: torch.Tensor):
         B, C, H, W = x.shape
-        x = x.reshape(B, C, H * W).transpose(-1, -2)
         N = H * W
         head_dim = self.head_dim
         num_heads = self.num_heads
+        eps = 1e-6
 
-        qkvg = self.qkvg(x).reshape(B, H * W, 4, C).permute(2, 0, 1, 3)
-        qkvg = qkvg.float()
+        x = x.reshape(B, C, N).transpose(-1, -2)
+
+        qkvg = self.qkvg(x).reshape(B, N, 4, C).permute(2, 0, 1, 3).float()
         q, k, v, g = qkvg[0], qkvg[1], qkvg[2], qkvg[3]
 
-        lepe = self.lepe(v.reshape(B, H, W, C).permute(0, 3, 1, 2)).permute(0, 2, 3, 1).reshape(B, N, -1)
+        lepe = self.lepe(
+            v.reshape(B, H, W, C).permute(0, 3, 1, 2)
+        ).permute(0, 2, 3, 1).reshape(B, N, C)
 
         q = q.reshape(B, N, num_heads, head_dim).permute(0, 2, 1, 3).float()
         k = k.reshape(B, N, num_heads, head_dim).permute(0, 2, 1, 3).float()
         v = v.reshape(B, N, num_heads, head_dim).permute(0, 2, 1, 3).float()
 
-        k = k ** 3
-        q1 = torch.relu(q)
-        k1 = torch.relu(k)
-        q2 = torch.relu(-q)
-        k2 = torch.relu(-k)
+        if self.nala_type == "fast":
+            # Fast NaLaFormer
+            k = k ** 3
 
-        q_norm = q.norm(dim=-1, p=2, keepdim=True)
+            q1, q2 = torch.relu(q), torch.relu(-q)
+            k1, k2 = torch.relu(k), torch.relu(-k)
 
-        q1 = q1 / q_norm
-        q2 = q2 / q_norm
-        power = 3 * (0.5 + torch.tanh(q_norm))
-        q1 = q1 ** power
-        q2 = q2 ** power
+            q_norm = q.norm(dim=-1, p=2, keepdim=True).clamp_min(eps)
+            power = 3.0 * (0.5 + torch.tanh(q_norm))
 
-        q1_ = theta_shift(q1, sin, cos)
-        k1_ = theta_shift(k1, sin, cos)
-        q2_ = theta_shift(q2, sin, cos)
-        k2_ = theta_shift(k2, sin, cos)
+            q1 = (q1 / q_norm) ** power
+            q2 = (q2 / q_norm) ** power
 
-        q_ = torch.cat([q1_, q2_], dim=-1)
-        k_ = torch.cat([k1_, k2_], dim=-1)
-        q = torch.cat([q1, q2], dim=-1)
-        k = torch.cat([k1, k2], dim=-1)
+            q1_ = theta_shift(q1, sin, cos)
+            k1_ = theta_shift(k1, sin, cos)
+            q2_ = theta_shift(q2, sin, cos)
+            k2_ = theta_shift(k2, sin, cos)
 
-        z = 1 / (q @ k.mean(dim=-2, keepdim=True).transpose(-2, -1) + 1e-6)
+            q_ = torch.cat([q1_, q2_], dim=-1)
+            k_ = torch.cat([k1_, k2_], dim=-1)
+            q = torch.cat([q1, q2], dim=-1)
+            k = torch.cat([k1, k2], dim=-1)
+
+        elif self.nala_type == "cosine":
+            # Original cosine-direction NaLaFormer
+            q_norm = q.norm(dim=-1, p=2, keepdim=True).clamp_min(eps)
+            k_norm = k.norm(dim=-1, p=2, keepdim=True).clamp_min(eps)
+
+            q_dir = q / q_norm
+            k_dir = k / k_norm
+
+            power = 3.0 * (0.5 + torch.tanh(q_norm))
+            q_mag = torch.abs(q_dir) ** power
+            k_mag = torch.abs(k) ** 3
+
+            q_angle = (math.pi / 4.0) * torch.tanh(q_dir)
+            k_angle = (math.pi / 4.0) * torch.tanh(k_dir)
+
+            q_cos = q_mag * torch.cos(q_angle)
+            q_sin = q_mag * torch.sin(q_angle)
+            k_cos = k_mag * torch.cos(k_angle)
+            k_sin = k_mag * torch.sin(k_angle)
+
+            q_cos_ = theta_shift(q_cos, sin, cos)
+            k_cos_ = theta_shift(k_cos, sin, cos)
+            q_sin_ = theta_shift(q_sin, sin, cos)
+            k_sin_ = theta_shift(k_sin, sin, cos)
+
+            q_ = torch.cat([q_cos_, q_sin_], dim=-1)
+            k_ = torch.cat([k_cos_, k_sin_], dim=-1)
+            q = torch.cat([q_cos, q_sin], dim=-1)
+            k = torch.cat([k_cos, k_sin], dim=-1)
+
+        z = 1.0 / (q @ k.mean(dim=-2, keepdim=True).transpose(-2, -1) + eps)
         kv = (k_.transpose(-2, -1) * (N ** -0.5)) @ (v * (N ** -0.5))
         x = q_ @ kv * z
 
-        x = x.transpose(1, 2).reshape(B, N, -1)
+        x = x.transpose(1, 2).reshape(B, N, C)
         x = x + lepe
         x = self.ln(x) * self.act(g)
         x = self.out_proj(x)
         x = x.reshape(B, H, W, C).permute(0, 3, 1, 2)
+
         return x
 
 
