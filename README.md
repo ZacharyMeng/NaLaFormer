@@ -173,7 +173,7 @@ If you find this repo helpful, please consider citing us:
 
 ## 🙏 Acknowledgements
 
-This codebase builds upon the excellent open-source projects [timm](https://github.com/huggingface/pytorch-image-models), [DeiT](https://github.com/facebookresearch/deit) and [Swin Transformer](https://github.com/microsoft/Swin-Transformer). We thank the authors for their great work.
+This codebase builds upon the excellent open-source projects [timm](https://github.com/huggingface/pytorch-image-models), [DeiT](https://github.com/facebookresearch/deit), [RAVLT](https://github.com/qhfan/RALA) and [Swin Transformer](https://github.com/microsoft/Swin-Transformer). We thank the authors for their great work.
 
 ## 📄 License
 
