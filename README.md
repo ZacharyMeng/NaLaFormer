@@ -74,88 +74,11 @@ ImageNet-1K classification at 224² resolution, trained from scratch:
 <p><em>Efficiency analysis: Accuracy vs. FLOPs curves on ImageNet-1K.</em></p>
 </div>
 
-## 🚀 Getting Started
-
-### Installation
-
-```bash
-git clone https://github.com/ZacharyMeng/NaLaFormer.git
-cd NaLaFormer
-
-conda create -n nalaformer python=3.9 -y
-conda activate nalaformer
-
-pip install torch==2.4.0 torchvision==0.19.0 --index-url https://download.pytorch.org/whl/cu121
-pip install -r requirements.txt
-```
-
-### Data Preparation
-
-The ImageNet-1K dataset should be organized as follows:
-
-```
-imagenet
-├── train
-│   ├── class1
-│   │   ├── img1.jpeg
-│   │   └── ...
-│   └── ...
-└── val
-    ├── class1
-    │   ├── img4.jpeg
-    │   └── ...
-    └── ...
-```
-
-### Evaluation
-
-Evaluate a pre-trained model on the ImageNet validation set:
-
-```bash
-python -m torch.distributed.launch --nproc_per_node=8 --use_env main.py \
-    --model NALAFORMER_XT \
-    --data-path <imagenet-path> \
-    --output_dir <output-path> \
-    --eval --dist-eval
-```
-
-### Training from Scratch
-
-See `pretrain.sh` for the full recipe, or simply run:
-
-```bash
-export DATA=/path/to/imagenet
-export CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
-export NPROC=8
-bash pretrain.sh
-```
-
-Specify other variants via `--model`, e.g. `NALAFORMER_T`, `NALAFORMER_S`, `NALAFORMER_B`, `NALAFORMER_L`.
-
-## 📁 Repository Structure
-
-```
-NaLaFormer/
-├── NaLaformer/
-│   ├── NALA.py        # NaLaFormer backbone & Norm-Aware Linear Attention
-│   ├── main.py        # training / evaluation entry point
-│   ├── engine.py      # train & eval loops
-│   ├── datasets.py    # ImageNet data pipeline & augmentations
-│   ├── losses.py      # soft-target / label-smoothing criterion
-│   ├── samplers.py    # RASampler for distributed training
-│   ├── utils.py       # EMA, checkpointing, metrics, misc.
-│   └── pretrain.sh    # ImageNet-1K pre-training recipe
-├── assets/            # logo & paper figures used in this README
-├── MODEL_ZOO.md       # detailed variant configurations
-├── requirements.txt
-└── README.md
-```
-
 ## ✅ TODO
 
-- [x] Release ImageNet-1K training & evaluation code
+- [x] Release ImageNet-1K training & evaluation code for Nala-Swin
+- [ ] Full Code for all tasks
 - [ ] Support half-precision training
-- [ ] Downstream tasks: object detection & semantic segmentation
 - [ ] Throughput / latency benchmark scripts
 
 ## 📝 Citation
