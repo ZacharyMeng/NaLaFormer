@@ -154,7 +154,7 @@ NaLaFormer/
 ## ✅ TODO
 
 - [x] Release ImageNet-1K training & evaluation code
-- [ ] Release pre-trained weights
+- [ ] Support half-precision training
 - [ ] Downstream tasks: object detection & semantic segmentation
 - [ ] Throughput / latency benchmark scripts
 
